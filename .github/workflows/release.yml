@@ -3,9 +3,9 @@
 # SHA256SUMS file, attached to a GitHub release (hub/catalog/SCHEMA.md,
 # release.source = "github").
 #
-# Tags look like v2026.05.16-av.1. Linux builds run in Alpine, so the binaries
-# are static (musl). Windows builds use MSVC on Windows runners. Pure Rust
-# (crossterm), no native libraries.
+# Tags look like v2026.05.16-av.1. Linux builds run in Alpine, so the
+# binaries are static (musl). Windows builds use MSVC on Windows runners.
+# Pure Rust (crossterm), no native libraries.
 
 name: release
 
