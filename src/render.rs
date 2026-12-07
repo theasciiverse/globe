@@ -111,8 +111,26 @@ fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 
 // ----- ANSI 256 Konvertierung -----------------------------------------------
 
+/// Set once at start when the terminal takes 24-bit colour: `rgb_to_ansi`
+/// then hands back the colour itself (`TRUECOLOR_BIT` plus 0xRRGGBB), which
+/// `FrameBuffer::flush_diff` writes as `38;2;r;g;b`.
+pub static TRUECOLOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const TRUECOLOR_BIT: u32 = 1 << 24;
+
+/// A cell colour: an ANSI-256 index, or with `TRUECOLOR_BIT` a 24-bit colour.
+pub type Col = u32;
+
+/// RGB (0-255) → the colour to draw: itself on a 24-bit terminal, otherwise
+/// the ANSI-256 index (6×6×6-Würfel + Grau-Rampe).
+pub fn rgb_to_ansi(r: u8, g: u8, b: u8) -> Col {
+    if TRUECOLOR.load(std::sync::atomic::Ordering::Relaxed) {
+        return TRUECOLOR_BIT | (r as u32) << 16 | (g as u32) << 8 | b as u32;
+    }
+    rgb_to_256(r, g, b) as Col
+}
+
 /// RGB (0–255) → ANSI-256-Index (6×6×6-Würfel + Grau-Rampe).
-pub fn rgb_to_ansi(r: u8, g: u8, b: u8) -> u8 {
+pub fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
     // Greyscale-Shortcut
     if r == g && g == b {
         if r < 8 {
@@ -253,7 +271,7 @@ pub struct ShadeInput<'a> {
     pub _phantom: std::marker::PhantomData<&'a ()>,
 }
 
-pub fn shade_sub_pixel(input: &ShadeInput) -> u8 {
+pub fn shade_sub_pixel(input: &ShadeInput) -> Col {
     // Erd-Sphere
     let earth = ray_sphere(&input.ray, 1.0);
 

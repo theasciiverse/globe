@@ -13,7 +13,7 @@ use crate::constants::{
 };
 use crate::render::{
     self, class_color, glow_intensity, hit_to_geo, lighting, lights_visible, palette_day,
-    ray_at_screen, ray_perp_to_origin, ray_sphere, rgb_to_ansi, star_at, sun_marker, Ray, Star,
+    ray_at_screen, ray_perp_to_origin, ray_sphere, rgb_to_ansi, Col, star_at, sun_marker, Ray, Star,
     CITY_LIGHT_RGB,
 };
 use crate::sun;
@@ -452,7 +452,7 @@ impl AppState {
         y: i64,
         render_rows: usize,
         ch: char,
-        fg: u8,
+        fg: Col,
     ) {
         if x < 0 || x as usize >= fb.cols() {
             return;
@@ -645,7 +645,7 @@ fn shade_color(
     clouds_visible: bool,
     equator_visible: bool,
     meridian_visible: bool,
-) -> u8 {
+) -> Col {
     let earth = ray_sphere(ray, 1.0);
     if let Some(hit) = earth {
         let (lat, lon) = hit_to_geo(hit.point, earth_rot);
@@ -750,7 +750,7 @@ fn shade_ascii(
     color: bool,
     equator_visible: bool,
     meridian_visible: bool,
-) -> (char, u8, u8) {
+) -> (char, Col, Col) {
     let earth = ray_sphere(ray, 1.0);
     if let Some(hit) = earth {
         let (lat, lon) = hit_to_geo(hit.point, earth_rot);

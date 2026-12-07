@@ -3,11 +3,13 @@
 use std::fmt::Write as FmtWrite;
 use std::io::{self, Write};
 
+use crate::render::{Col, TRUECOLOR_BIT};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Cell {
     pub ch: char,
-    pub fg: u8,
-    pub bg: u8,
+    pub fg: Col,
+    pub bg: Col,
 }
 
 impl Cell {
@@ -17,8 +19,18 @@ impl Cell {
         bg: 16,
     };
 
-    pub fn new(ch: char, fg: u8, bg: u8) -> Self {
+    pub fn new(ch: char, fg: Col, bg: Col) -> Self {
         Self { ch, fg, bg }
+    }
+}
+
+/// `38`/`48` then the colour: `5;n` for an ANSI-256 index, `2;r;g;b` for 24-bit.
+fn write_col(buf: &mut String, layer: u8, c: Col) {
+    if c & TRUECOLOR_BIT != 0 {
+        let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+        write!(buf, "\x1b[{};2;{};{};{}m", layer, r, g, b).unwrap();
+    } else {
+        write!(buf, "\x1b[{};5;{}m", layer, c).unwrap();
     }
 }
 
@@ -90,8 +102,8 @@ impl FrameBuffer {
 
         let mut cursor_y: Option<usize> = None;
         let mut cursor_x: Option<usize> = None;
-        let mut last_fg: Option<u8> = None;
-        let mut last_bg: Option<u8> = None;
+        let mut last_fg: Option<Col> = None;
+        let mut last_bg: Option<Col> = None;
 
         for y in 0..self.rows {
             for x in 0..self.cols {
@@ -108,11 +120,11 @@ impl FrameBuffer {
                     write!(&mut buf, "\x1b[{};{}H", y + 1, x + 1).unwrap();
                 }
                 if last_fg != Some(now.fg) {
-                    write!(&mut buf, "\x1b[38;5;{}m", now.fg).unwrap();
+                    write_col(&mut buf, 38, now.fg);
                     last_fg = Some(now.fg);
                 }
                 if last_bg != Some(now.bg) {
-                    write!(&mut buf, "\x1b[48;5;{}m", now.bg).unwrap();
+                    write_col(&mut buf, 48, now.bg);
                     last_bg = Some(now.bg);
                 }
                 buf.push(now.ch);

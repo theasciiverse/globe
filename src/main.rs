@@ -8,6 +8,8 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use globe::app::{AppState, RenderMode, COARSE_LAT_STEP_DEG, COARSE_LON_STEP_DEG};
@@ -21,6 +23,8 @@ use globe::tui::FrameBuffer;
 const IDLE_DEBOUNCE: Duration = Duration::from_secs(2);
 
 fn main() -> Result<()> {
+    // Only writes when RUST_LOG is set: RUST_LOG=debug globe 2>globe.log
+    env_logger::init();
     let cli = Cli::parse();
     let home =
         geo::resolve_home(cli.home.as_deref()).map_err(|e| anyhow::anyhow!("--home: {}", e))?;
@@ -29,6 +33,15 @@ fn main() -> Result<()> {
         ModeArg::Ascii => RenderMode::Ascii,
         ModeArg::Plain => RenderMode::Plain,
     };
+
+    // 24-bit colour where the terminal says it takes it (Windows Terminal
+    // sets WT_SESSION, not COLORTERM); the 256 colours otherwise.
+    let colorterm = std::env::var("COLORTERM").unwrap_or_default().to_ascii_lowercase();
+    let truecolor = colorterm.contains("truecolor")
+        || colorterm.contains("24bit")
+        || (cfg!(windows) && std::env::var_os("WT_SESSION").is_some());
+    globe::render::TRUECOLOR.store(truecolor, std::sync::atomic::Ordering::Relaxed);
+    log::info!("truecolor {truecolor}");
 
     let cell_aspect = cli.cell_aspect.clamp(CELL_ASPECT_MIN, CELL_ASPECT_MAX);
     let mut app = AppState::with_cell_aspect(home, mode, cell_aspect);
@@ -69,7 +82,36 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// SIGTERM, SIGHUP and SIGINT set `stop`, which the loop checks every
+/// frame. When the terminal has gone away the loop may never get there
+/// (crossterm's input poll can spin on a hung-up tty), so after 300 ms the
+/// signal thread puts the terminal back itself and exits.
+#[cfg(unix)]
+fn watch_signals(stop: Arc<AtomicBool>) -> Result<()> {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT])?;
+    std::thread::spawn(move || {
+        if let Some(sig) = signals.forever().next() {
+            log::info!("signal {sig}");
+            stop.store(true, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(300));
+            log::info!("the loop did not stop: exiting");
+            let _ = execute!(stdout(), cursor::Show, LeaveAlternateScreen);
+            let _ = terminal::disable_raw_mode();
+            std::process::exit(0);
+        }
+    });
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn watch_signals(_stop: Arc<AtomicBool>) -> Result<()> {
+    Ok(())
+}
+
 fn run_interactive(app: &mut AppState, fps: u32) -> Result<()> {
+    let stop = Arc::new(AtomicBool::new(false));
+    watch_signals(Arc::clone(&stop))?;
     let mut out = stdout();
     terminal::enable_raw_mode()?;
     execute!(out, EnterAlternateScreen, cursor::Hide)?;
@@ -81,7 +123,22 @@ fn run_interactive(app: &mut AppState, fps: u32) -> Result<()> {
     let mut last_step = Instant::now();
     let mut last_input = Instant::now();
 
+    let (c0, r0) = terminal::size()?;
+    log::info!("start {c0}x{r0} mode {}", app.mode.label());
+    let mut last_snapshot = Instant::now();
     loop {
+        if stop.load(Ordering::Relaxed) {
+            log::info!("signal, quitting");
+            return Ok(());
+        }
+        if last_snapshot.elapsed() >= Duration::from_secs(1) {
+            last_snapshot = Instant::now();
+            log::debug!(
+                "state lat {:.1} lon {:.1} zoom {:.2} mode {} rot {:?} freeze {} clouds {} help {}",
+                app.camera.lat_deg, app.camera.lon_deg, app.camera.distance, app.mode.label(),
+                app.auto_rotation, app.freeze, app.clouds_visible, app.help_visible
+            );
+        }
         // Frame-Rate dynamisch: Idle (Auto-Rotation off oder Realtime + kein Input)
         // → langsam, sonst voll.
         let frame_dur = if app.is_idle() && last_input.elapsed() > IDLE_DEBOUNCE {
@@ -92,14 +149,17 @@ fn run_interactive(app: &mut AppState, fps: u32) -> Result<()> {
 
         if event::poll(frame_dur)? {
             let ev = event::read()?;
+            log::debug!("event {ev:?}");
             if let Event::Key(k) = ev {
                 if k.kind == KeyEventKind::Press {
                     last_input = Instant::now();
                     if dispatch_key(app, k.code, k.modifiers) {
+                        log::info!("quit");
                         return Ok(());
                     }
                 }
-            } else if let Event::Resize(_, _) = ev {
+            } else if let Event::Resize(w, h) = ev {
+                log::info!("resize {w}x{h}");
                 fb.force_full_redraw();
                 last_input = Instant::now();
             }
@@ -127,6 +187,8 @@ fn dispatch_key(app: &mut AppState, code: KeyCode, mods: KeyModifiers) -> bool {
     let fine = mods.contains(KeyModifiers::SHIFT);
     let now = Utc::now();
     match code {
+        // raw mode turns Ctrl+C into a key: without this it toggled the clouds
+        KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => return true,
         KeyCode::Char('q') | KeyCode::Esc => return true,
         KeyCode::Left => app.handle_arrow(-COARSE_LON_STEP_DEG, 0.0, fine),
         KeyCode::Right => app.handle_arrow(COARSE_LON_STEP_DEG, 0.0, fine),
